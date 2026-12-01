@@ -28,7 +28,8 @@
 
 enum avro_io_type_t {
 	AVRO_FILE_IO,
-	AVRO_MEMORY_IO
+	AVRO_MEMORY_IO,
+	AVRO_CALLBACK_IO
 };
 typedef enum avro_io_type_t avro_io_type_t;
 
@@ -71,6 +72,19 @@ struct _avro_writer_memory_t {
 	int64_t written;
 };
 
+struct avro_callback_reader {
+	struct avro_reader_t_ reader;
+	avro_read_callback_t read;
+	void *context;
+	int64_t position;
+	int eof;
+};
+
+static int is_callback_io(avro_reader_t reader)
+{
+	return reader && reader->type == AVRO_CALLBACK_IO;
+}
+
 #define avro_io_typeof(obj)      ((obj)->type)
 #define is_memory_io(obj)        (obj && avro_io_typeof(obj) == AVRO_MEMORY_IO)
 #define is_file_io(obj)          (obj && avro_io_typeof(obj) == AVRO_FILE_IO)
@@ -90,6 +104,21 @@ static void writer_init(avro_writer_t writer, avro_io_type_t type)
 {
 	writer->type = type;
 	avro_refcount_set(&writer->refcount, 1);
+}
+
+avro_reader_t avro_reader_callback(avro_read_callback_t read, void *context)
+{
+	struct avro_callback_reader *r = avro_new(struct avro_callback_reader);
+	if (!r) {
+		avro_set_error("Cannot allocate callback reader");
+		return NULL;
+	}
+	reader_init(&r->reader, AVRO_CALLBACK_IO);
+	r->read = read;
+	r->context = context;
+	r->position = 0;
+	r->eof = 0;
+	return &r->reader;
 }
 
 avro_reader_t avro_reader_file_fp(FILE * fp, int should_close)
@@ -283,6 +312,25 @@ avro_read_file(struct _avro_reader_file_t *reader, void *buf, int64_t len)
 int avro_read(avro_reader_t reader, void *buf, int64_t len)
 {
 	if (buf && len >= 0) {
+		if (is_callback_io(reader)) {
+			struct avro_callback_reader *r = (struct avro_callback_reader *) reader;
+			char *out = buf;
+			while (len > 0) {
+				int64_t n = r->read(r->context, out, len);
+				if (n < 0 || n > len) {
+					return EIO;
+				}
+				if (n == 0) {
+					r->eof = 1;
+					avro_set_error("Unexpected end of Avro input");
+					return EILSEQ;
+				}
+				out += n;
+				len -= n;
+				r->position += n;
+			}
+			return 0;
+		}
 		if (is_memory_io(reader)) {
 			if (avro_reader_is_eof(reader) && len > 0) {
 				return EOF;
@@ -336,6 +384,18 @@ static int avro_skip_file(struct _avro_reader_file_t *reader, int64_t len)
 int avro_skip(avro_reader_t reader, int64_t len)
 {
 	if (len >= 0) {
+		if (is_callback_io(reader)) {
+			char scratch[512];
+			while (len > 0) {
+				int64_t n = len < (int64_t) sizeof(scratch) ? len : (int64_t) sizeof(scratch);
+				int err = avro_read(reader, scratch, n);
+				if (err) {
+					return err;
+				}
+				len -= n;
+			}
+			return 0;
+		}
 		if (is_memory_io(reader)) {
 			return avro_skip_memory(avro_reader_to_memory(reader),
 						len);
@@ -405,6 +465,9 @@ void avro_writer_reset(avro_writer_t writer)
 
 int64_t avro_reader_tell(avro_reader_t reader)
 {
+	if (is_callback_io(reader)) {
+		return ((struct avro_callback_reader *) reader)->position;
+	}
 	if (is_memory_io(reader)) {
 		return avro_reader_to_memory(reader)->read;
 	}
@@ -452,7 +515,9 @@ void avro_reader_dump(avro_reader_t reader, FILE * fp)
 
 void avro_reader_free(avro_reader_t reader)
 {
-	if (is_memory_io(reader)) {
+	if (is_callback_io(reader)) {
+		avro_freet(struct avro_callback_reader, reader);
+	} else if (is_memory_io(reader)) {
 		avro_freet(struct _avro_reader_memory_t, reader);
 	} else if (is_file_io(reader)) {
 		if (avro_reader_to_file(reader)->should_close) {
@@ -476,6 +541,9 @@ void avro_writer_free(avro_writer_t writer)
 
 int avro_reader_is_eof(avro_reader_t reader)
 {
+	if (is_callback_io(reader)) {
+		return ((struct avro_callback_reader *) reader)->eof;
+	}
 	if (is_file_io(reader)) {
 		struct _avro_reader_file_t *file = avro_reader_to_file(reader);
 		if (feof(file->fp)) {

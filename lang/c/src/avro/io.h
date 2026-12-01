@@ -44,6 +44,8 @@ avro_reader_t avro_reader_file_fp(FILE * fp, int should_close);
 avro_writer_t avro_writer_file(FILE * fp);
 avro_writer_t avro_writer_file_fp(FILE * fp, int should_close);
 avro_reader_t avro_reader_memory(const char *buf, int64_t len);
+typedef int64_t (*avro_read_callback_t)(void *context, void *buf, int64_t len);
+avro_reader_t avro_reader_callback(avro_read_callback_t read, void *context);
 avro_writer_t avro_writer_memory(const char *buf, int64_t len);
 
 void

@@ -44,6 +44,22 @@ static int64_t get_value(avro_value_t *value)
 	return result;
 }
 
+struct input_slice {
+	const char *bytes;
+	int64_t remaining;
+};
+
+static int64_t read_byte(void *context, void *out, int64_t length)
+{
+	struct input_slice *input = context;
+	if (!length || !input->remaining) {
+		return 0;
+	}
+	*(char *)out = *input->bytes++;
+	input->remaining--;
+	return 1;
+}
+
 int main(void)
 {
 	avro_schema_t schema;
@@ -133,6 +149,22 @@ int main(void)
 	check(avro_file_block_reader_close(first_reader));
 	check(avro_file_block_reader_close(second_reader));
 	check(avro_file_reader_close(reader));
+	check(avro_generic_value_new(iface, &value));
+	for (int truncated = 0; truncated <= 1; truncated++) {
+		struct input_slice source = {buffer, file_size - truncated};
+		check(avro_reader_reader(avro_reader_callback(read_byte, &source), &reader));
+		for (i = 0; i < 12; i++) {
+			check(avro_file_reader_read_value(reader, &value));
+			check_true(get_value(&value) == i);
+			avro_value_reset(&value);
+		}
+		check_true(avro_file_reader_read_value(reader, &value) == (truncated ? EILSEQ : EOF));
+		if (!truncated) {
+			check_true(avro_file_reader_read_value(reader, &value) == EOF);
+		}
+		check(avro_file_reader_close(reader));
+	}
+	avro_value_decref(&value);
 	avro_value_iface_decref(iface);
 	avro_schema_decref(schema);
 	free(buffer);

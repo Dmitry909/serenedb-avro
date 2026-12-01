@@ -719,13 +719,14 @@ static int file_read_block_count(avro_file_reader_t r)
 	const avro_encoding_t *enc = &avro_binary_encoding;
 
 	/* For a correctly formatted file, EOF will occur here */
+	int64_t start = avro_reader_tell(r->reader);
 	rval = enc->read_long(r->reader, &r->blocks_total);
-	if (rval == EOF) {
-		return rval;
-	}
-
-	if (rval == EILSEQ && avro_reader_is_eof(r->reader)) {
+	if ((rval == EOF || (rval == EILSEQ && avro_reader_is_eof(r->reader))) &&
+	    avro_reader_tell(r->reader) == start) {
 		return EOF;
+	}
+	if (rval == EOF) {
+		return EILSEQ;
 	}
 
 	check_prefix(rval, rval,
@@ -851,8 +852,8 @@ int avro_file_reader_fp(FILE *fp, const char *path, int should_close,
 
 int avro_reader_reader(avro_reader_t reader_in,	avro_file_reader_t * reader)
 {
-	if (!avro_reader_is_memory(reader_in)) {
-		avro_set_error("Cannot create a file_reader from a non-memory reader");
+	if (!reader_in) {
+		avro_set_error("Missing Avro input reader");
 		return EINVAL;
 	}
 
@@ -1385,10 +1386,19 @@ avro_file_reader_read_value(avro_file_reader_t r, avro_value_t *value)
 			return EILSEQ;
 		}
 
-		check(rval, file_read_block_count(r));
+		rval = file_read_block_count(r);
+		if (rval == EOF) {
+			r->blocks_total = 0;
+		}
+		if (rval) {
+			return rval;
+		}
 	}
 
-	check(rval, avro_value_read(r->block_reader, value));
+	rval = avro_value_read(r->block_reader, value);
+	if (rval) {
+		return rval == EOF ? EILSEQ : rval;
+	}
 	r->blocks_read++;
 
 	return 0;
